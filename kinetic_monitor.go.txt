@@ -1,0 +1,74 @@
+package kinetic
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+)
+
+type KineticMonitor struct {
+	APIKey  string
+	BaseURL string
+	Client  *http.Client
+}
+
+func NewKineticMonitor(apiKey, baseURL string) *KineticMonitor {
+	if apiKey == "" {
+		apiKey = os.Getenv("KINETIC_API_KEY")
+	}
+	if baseURL == "" {
+		baseURL = "http://localhost:5000"
+	}
+
+	return &KineticMonitor{
+		APIKey:  apiKey,
+		BaseURL: baseURL,
+		Client:  &http.Client{Timeout: 5 * time.Second},
+	}
+}
+
+type TelemetryPayload struct {
+	AgentID   string   `json:"agentId"`
+	State     any      `json:"state"`
+	Messages  []any    `json:"messages"`
+	ToolsUsed []string `json:"toolsUsed"`
+}
+
+type TelemetryResponse struct {
+	KillSwitchTriggered bool `json:"killSwitchTriggered"`
+}
+
+func (k *KineticMonitor) SendTelemetry(agentID string, state any, messages []any, toolsUsed []string) error {
+	payload := TelemetryPayload{
+		AgentID:   agentID,
+		State:     state,
+		Messages:  messages,
+		ToolsUsed: toolsUsed,
+	}
+
+	body, _ := json.Marshal(payload)
+	req, _ := http.NewRequest("POST", k.BaseURL+"/api/v1/calculate-entropy", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	if k.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+k.APIKey)
+	}
+
+	resp, err := k.Client.Do(req)
+	if err != nil {
+		fmt.Printf("[Kinetic Monitor] Telemetry error: %v\n", err)
+		return err
+	}
+	defer resp.Body.Close()
+
+	var result TelemetryResponse
+	json.NewDecoder(resp.Body).Decode(&result)
+
+	if result.KillSwitchTriggered {
+		return fmt.Errorf("KINETIC KILL SWITCH ACTIVATED: Agent execution terminated")
+	}
+
+	return nil
+}
